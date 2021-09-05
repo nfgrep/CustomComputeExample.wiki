@@ -20,7 +20,7 @@ What I won’t cover:
 
 The main vehicle for data headed from CPU to GPU is the shader-parameter struct. The idea is that you jam everything you want on the GPU into this struct, and Unreal does some of the DX12/Vulkan/GL black magic required to make it happen. Declaring and initializing this struct doesn’t look like you might expect. Presumably due to the aforementioned black-magic, the struct is declared with a swath of macros:
 
-```C++
+```
 DECLARE_GLOBAL_SHADER(FCustomComputeShader)
     SHADER_USE_PARAMETER_STRUCT(FCustomComputeShader, FGlobalShader)
    	 BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
@@ -43,7 +43,7 @@ Now, this struct can only hold so much data on its own. If you were to try and s
 
 Instead of storing the whole array of vertex positions in the shader-parameter struct, we can allocate a buffer to be filled on the GPU beforehand, and store some references to it in the shader-parameters struct. Our `SHADER_PARAMETER()` macro needs an upgrade:
 
-```C++
+```
 SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<FVector>, Vertices)
 ```
 
@@ -55,20 +55,20 @@ Notice that the type we’re passing into the above macro looks a little foreign
 
 In order to build a render graph with the RDG, we need an `FRDGBuilder`, which is initialized with an `FRHICommandListImmediate`:
 
-```C++
+```
 FRDGBuilder GraphBuilder(RHICmdList);
 ```
 
 The RHICmdList can come from a few different places, I’ll touch on this in the section on [Executing the shader every frame]().  
 Then we can initialize our shader-parameter struct, though given we’re working with the RDG, initialization looks a little different than you might expect:
 
-```C++
+```
 FParameters* PassParams = GraphBuilder.AllocParameters<FCustomComputeShader::FParameters>();
 ```
 
 Now that we have a shader-parameter struct initialized, we can set some of its members. Remember we’re looking to store an `FRDGBufferSRVRef`. The process to get one of these is to first create a more generic structured buffer, which returns an `FRDGBufferRef`, and then turn it into an SRV. To make a structured buffer we can call [`CreateStructuredBuffer()`](https://github.com/EpicGames/UnrealEngine/blob/99b6e203a15d04fc7bbbf554c421a985c1ccb8f1/Engine/Source/Runtime/RenderCore/Private/RenderGraphUtils.cpp#L739-L768) (from [RenderGraphUtils.h](https://github.com/EpicGames/UnrealEngine/blob/release/Engine/Source/Runtime/RenderCore/Private/RenderGraphUtils.cpp#L739), included in `RenderGraph.h`):
 
-```C++
+```
 FRDGBufferRef VerticesBuffer = CreateStructuredBuffer(
 	GraphBuilder,    // Our FRDGBuilder
 	TEXT(“Vertices_StructuredBuffer”),    // The name of this buffer (for debug purposes)
@@ -79,7 +79,7 @@ FRDGBufferRef VerticesBuffer = CreateStructuredBuffer(
 
 This function takes some information on how big our buffer will be, the name it should assign to it, and the data to fill it with, and returns an `FRDGBufferRef` that we can use to make our SRV:
 
-```C++
+```
 FRDGBufferSRVRef VerticesSRV = GraphBuilder.CreateSRV(VerticesBuffer, PF_R32_UINT);
 ```
 
@@ -89,7 +89,7 @@ We hand over the `FRDGBufferRef` we got to `GraphBuilder.CreateSRV()` along with
 
 Now that we have our `FRDGBufferSRVRef`, we can set the `Vertices` member of our shader-parameters struct with it:
 
-```C++
+```
 PassParameters->Vertices = VerticesSRV;
 ```
 
@@ -97,7 +97,7 @@ PassParameters->Vertices = VerticesSRV;
 
 Along with the data we want to work with, we need to add passes to the render-graph. These passes encapsulate the HLSL shader-code that acts upon our data. We refer to our HLSL code via a class that inherits from `FGlobalShader`. In this class is also where we can declare our shader-parameter struct:
 
-```C++
+```
 class FCustomComputeShader : public FGlobalShader
 {
 	DECLARE_GLOBAL_SHADER(FCustomComputeShader)
@@ -119,7 +119,7 @@ class FCustomComputeShader : public FGlobalShader
 
 We associate this shader class with our HLSL via the [`IMPLEMENT_GLOBAL_SHADER`](https://github.com/EpicGames/UnrealEngine/blob/99b6e203a15d04fc7bbbf554c421a985c1ccb8f1/Engine/Source/Runtime/RenderCore/Public/GlobalShader.h#L383) macro. We can now use this class when adding a pass to our render-graph:
 
-```C++
+```
 TShaderMapRef<FCustomComputeShader> ComputeShader(GetGlobalShaderMap(GMaxRHIFeatureLevel));
 
 FComputeShaderUtils::AddPass(
@@ -149,7 +149,7 @@ SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D(FVector4), OutputTexture)
 
 Again, notice that the type we’re passing in is a little strange. In this case its an HLSL type (`RWTexture2D`) that contains an Unreal type (`FVector4`). Like with our big buffer-o-vertices we passed earlier, this macro doesn’t declare a member with a type we can set without asking the RDG first. This macro declares a member of type `FRDGTextureUAVRef`. To get one of these the first thing we need is a 2D texture description, which we can get from [`FRDGTextureDesc::Create2D`](https://github.com/EpicGames/UnrealEngine/blob/99b6e203a15d04fc7bbbf554c421a985c1ccb8f1/Engine/Source/Runtime/RenderCore/Public/RenderGraphResources.h#L372-L381):
 
-```C++
+```
 FRDGTextureDesc OutTextureDesc = FRDGTextureDesc::Create2D(
 	FIntPoint(RenderTarget->SizeX, RenderTarget->SizeY),    // The size/extent of our texture
 	PF_FloatRGBA,   // The format
@@ -164,20 +164,20 @@ This function takes in the size, format, mip info and some other data, and spits
 
 With a description of our texture, we can now ask the RDG to allocate some memory for it and give us a reference:
 
-```C++
+```
 FRDGTextureRef OutTextureRef = GraphBuilder.CreateTexture(OutTextureDesc, TEXT(“Compute_Out”);
 ```
 
 Here, [`CreateTexture`](https://github.com/EpicGames/UnrealEngine/blob/99b6e203a15d04fc7bbbf554c421a985c1ccb8f1/Engine/Source/Runtime/RenderCore/Private/RenderGraphBuilder.cpp#L434-L470) takes just our texture description and a name for our texture (for debug info purposes).  
 Now our texture isn’t any good if we can’t write to it. Let’s initialize a UAV description with our texture reference:
 
-```C++
+```
 FRDGTextureUAVDesc OutTextureUAVDesc(OutTextureRef);
 ```
 
 Ok, almost there. Now that we have a description of our UAV, we can actually make one and initialize the member of our shader-parameter struct with it:
 
-```C++
+```
 FRDGTextureUAVRef OutTextureUAV = GraphBuilder.CreateUAV(OutTextureUAVDesc);
 PassParameters->OutputTexture = OutTextureUAV;
 ```
@@ -194,7 +194,7 @@ We can copy the result of our compute-shader to one of these render-targets and 
 
 The first order of business is to queue our UAV result for extraction to a pooled render-target:
 
-```C++
+```
 TRefCountPtr<IPooledRenderTarget> PooledComputeTarget;
 
 GraphBuilder.QueueTextureExtraction(OutTextureRef, &PooledComputeTarget);
@@ -206,7 +206,7 @@ If my understanding is correct, this function queues the UAV result to be copied
 
 At this point, as long as we have out passes setup to execute our compute-shader, we can call `GraphBuilder.Execute()` and just after that we can extract our result:
 
-```C++
+```
 RHICmdList.CopyToResolveTarget(
     PooledComputeTarget.GetReference()->GetRenderTargetItem().TargetableTexture,
     RenderTarget->GetRenderTargetResource()->TextureRHI,
@@ -220,7 +220,7 @@ The [`CopyToResolveTarget`](https://github.com/EpicGames/UnrealEngine/blob/99b6e
 
 Now that we have our shader ready to produce some results, we’ll want to execute it. This entails running the code we made to build and execute the render-graph on the [render-thread](https://docs.unrealengine.com/4.27/en-US/ProgrammingAndScripting/Rendering/ThreadedRendering/). In most cases, you’ll want to execute your compute-shader every frame; there are a few ways to do this. One of which involves hooking into the render-thread. Temarans [UE4ShaderPluginDemo](https://github.com/Temaran/UE4ShaderPluginDemo) does this; though it doesn’t use the RDG. The other approach is to call the [`ENQUEUE_RENDER_COMMAND`](https://github.com/EpicGames/UnrealEngine/blob/99b6e203a15d04fc7bbbf554c421a985c1ccb8f1/Engine/Source/Runtime/RenderCore/Public/RenderingThread.h#L262-L274) macro every frame:
 
-```C++
+```
 ENQUEUE_RENDER_COMMAND(ComputeShader)(
     [
         ComputeShader,
