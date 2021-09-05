@@ -1,10 +1,10 @@
 # Using Unreal’s RDG for Compute-shaders
 
-The RDG is a really convenient way to get custom shaders running on the GPU. Unfortunately [documentation is still very young.](https://docs.unrealengine.com/4.26/en-US/ProgrammingAndScripting/Rendering/RenderDependencyGraph/) Because of this, I decided to document some of the things that took me the longest to figure out. If you’re new to Unreal and/or graphics programming, I recommend going through the [In-Depth Rendering Course](https://www.unrealengine.com/en-US/onlinelearning-courses/an-in-depth-look-at-real-time-rendering) from Unreal.
+The RDG is a really convenient way to get custom shaders running on the GPU. Unfortunately [documentation is still very young.](https://docs.unrealengine.com/4.26/en-US/ProgrammingAndScripting/Rendering/RenderDependencyGraph/) Because of this, I decided to document some of the things that took me the longest to figure out.
 
 What I’ll cover:
 
-- Getting large amounts of data onto the GPU via the RDG
+- Getting large amounts of data onto the GPU
 - How to get a texture result back
 - Executing the shader every frame
 
@@ -12,13 +12,13 @@ What I won’t cover:
 
 - Making a plugin
 - [Working with modules](https://www.youtube.com/watch?v=piPkLJerpTg&t=2s) (if you’re getting linking errors, this might be helpful)
-- Getting a custom struct/datatype onto the GPU (might make another post about this)
+- Getting a custom struct/datatype onto the GPU
 
 ## How to get large amounts of data onto the GPU
 
 ### Shader-Parameter Structs
 
-So there’s this shader-parameter struct thing. The idea is that you jam everything you want on the GPU into this struct, and Unreal does the black magic required to make it happen. Declaring and initializing this struct doesn’t look like you might expect. Presumably due to the aforementioned black-magic, the struct is declared with a swath of macros:
+The main vehicle for data headed from CPU to GPU is the shader-parameter struct. The idea is that you jam everything you want on the GPU into this struct, and Unreal does some of the DX12/Vulkan/GL black magic required to make it happen. Declaring and initializing this struct doesn’t look like you might expect. Presumably due to the aforementioned black-magic, the struct is declared with a swath of macros:
 
 ```
 DECLARE_GLOBAL_SHADER(FCustomComputeShader)
@@ -37,7 +37,7 @@ FParameters MyParams;
 MyParams.SinglePoint = your_variable;
 ```
 
-Now, this struct can only hold so much data on its own. If you were to try and store vertex data from a mesh, for example, you would likely get an error complaining that you’ve gone over the max struct size.
+Now, this struct can only hold so much data on its own. If you were to try and store vertex data from a mesh for example, you would likely get an error complaining that you’ve gone over the max struct size.
 
 ### Allocating Buffers with the RDG
 
@@ -49,31 +49,31 @@ SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<FVector>, Vertices)
 
 > The `_SRV` identifies that this buffer will be a “Shader Resource View”. There is also a version with `_UAV` which identifies a “Unordered Access View”. I find the [msdn documentation on SRVs and UAVs](https://docs.microsoft.com/en-us/windows/uwp/graphics-concepts/shader-resource-view--srv-) a little ambiguous, but the understanding I have is this: SRVs are read-only while UAVs are read-write. SRVs are a little more performant; I imagine due to threads on the GPU being able to read from them willy-nilly whereas a UAV might need to be locked.
 
+Notice that the type we’re passing into the above macro looks a little foreign now. StructuredBuffer is not a type that we can use in normal CPU-side C++, It’s a type from [HLSL](https://docs.microsoft.com/en-us/windows/win32/direct3dhlsl/dx-graphics-hlsl). So how do we set an HLSL type from CPU-side C++? Well our fancy new macro doesn’t declare a member of type StructuredBuffer, but of type `FRDGBufferSRVRef`, and we can get one of these buffer refs when we go to build our render graph.
+
 ### Enter the RDG
 
-Notice that the type we’re passing into the above macro looks a little foreign now. StructuredBuffer is not a type that we can use in normal CPU-side C++, It’s a type from [HLSL](https://docs.microsoft.com/en-us/windows/win32/direct3dhlsl/dx-graphics-hlsl). So how do we set an HLSL type from CPU-side C++? Well our fancy new macro doesn’t declare a member of type StructuredBuffer, but of type `FRDGBufferSRVRef`, and we can get one of these buffer refs when we go to build our render graph. In order to build a render graph with the RDG, we need an `FRDGBuilder`, which is initialized with an `FRHICommandListImmediate`:
+In order to build a render graph with the RDG, we need an `FRDGBuilder`, which is initialized with an `FRHICommandListImmediate`:
 
 ```
 FRDGBuilder GraphBuilder(RHICmdList);
 ```
 
-The RHICmdList can come from a few different places, I’ll touch on this [later](link?).  
-Then we can initialize our shader-parameter struct, though given we’re working with the RDG, this is a little different than mentioned before:
+The RHICmdList can come from a few different places, I’ll touch on this in the section on [Executing the shader every frame]().  
+Then we can initialize our shader-parameter struct, though given we’re working with the RDG, initialization looks a little different than you might expect:
 
 ```
 FParameters* PassParams = GraphBuilder.AllocParameters<FCustomComputeShader::FParameters>();
 ```
 
-> Haven’t dug very deep into exactly what AllocParameters does here, if you know, let me know!
-
-Now that we have a shader-parameter struct initialized, we can set some of its fields. Remember we’re looking to store an `FRDGBufferSRVRef`. The process to get one of these is to first create a more generic structured buffer, which returns an `FRDGBufferRef`, and then turn it into an SRV, giving us our `FRDGBufferSRVRef`. To make a structured buffer we can call [`CreateStructuredBuffer()`](https://github.com/EpicGames/UnrealEngine/blob/99b6e203a15d04fc7bbbf554c421a985c1ccb8f1/Engine/Source/Runtime/RenderCore/Private/RenderGraphUtils.cpp#L739-L768) (from [RenderGraphUtils.h](https://github.com/EpicGames/UnrealEngine/blob/release/Engine/Source/Runtime/RenderCore/Private/RenderGraphUtils.cpp#L739), included in `RenderGraph.h`):
+Now that we have a shader-parameter struct initialized, we can set some of its members. Remember we’re looking to store an `FRDGBufferSRVRef`. The process to get one of these is to first create a more generic structured buffer, which returns an `FRDGBufferRef`, and then turn it into an SRV. To make a structured buffer we can call [`CreateStructuredBuffer()`](https://github.com/EpicGames/UnrealEngine/blob/99b6e203a15d04fc7bbbf554c421a985c1ccb8f1/Engine/Source/Runtime/RenderCore/Private/RenderGraphUtils.cpp#L739-L768) (from [RenderGraphUtils.h](https://github.com/EpicGames/UnrealEngine/blob/release/Engine/Source/Runtime/RenderCore/Private/RenderGraphUtils.cpp#L739), included in `RenderGraph.h`):
 
 ```
 FRDGBufferRef VerticesBuffer = CreateStructuredBuffer(
-	GraphBuilder,
-	TEXT(“Vertices_StructuredBuffer”),
-	sizeof(FVector),
-	VerticesFromMesh
+	GraphBuilder,    // Our FRDGBuilder
+	TEXT(“Vertices_StructuredBuffer”),    // The name of this buffer (for debug purposes)
+	sizeof(FVector),    // The size of a single element
+	VerticesFromMesh    // Our array of vertices
 );
 ```
 
@@ -85,8 +85,9 @@ FRDGBufferSRVRef VerticesSRV = GraphBuilder.CreateSRV(VerticesBuffer, PF_R32_UIN
 
 We hand over the `FRDGBufferRef` we got to `GraphBuilder.CreateSRV()` along with an `EPixelFormat`: `PF_R32_UINT`.
 
-> I’m unsure if the pixel format is important here, as we end up accessing this data as `float3` on the GPU.  
-> Now that we have our `FRDGBufferSRVRef`, we can set the `Vertices` member of our shader-parameters struct with it:
+> I’m unsure if the pixel format is important here, as we end up accessing this data as `float3` on the GPU.
+
+Now that we have our `FRDGBufferSRVRef`, we can set the `Vertices` member of our shader-parameters struct with it:
 
 ```
 PassParameters->Vertices = VerticesSRV;
@@ -150,19 +151,18 @@ Again, notice that the type we’re passing in is a little strange. In this case
 
 ```
 FRDGTextureDesc OutTextureDesc = FRDGTextureDesc::Create2D(
-	FIntPoint(RenderTarget->SizeX, RenderTarget->SizeY),
-	PF_FloatRGBA,
+	FIntPoint(RenderTarget->SizeX, RenderTarget->SizeY),    // The size/extent of our texture
+	PF_FloatRGBA,   // The format
 	FClearValueBinding(),
 	TexCreate_UAV,
-	1,
-	1
+	1,  // Number of mips
+	1   // Some more mip info
 );
 ```
 
 This function takes in the size, format, mip info and some other data, and spits out our texture description in the form of an `FRDGTextureDesc`.
 
-> Still not entirely sure what the `FClearValueBinding` param is for here. Again, if you do, fill me in!  
-> With a description of our texture, we can now ask the RDG to allocate some memory for it and give us a reference:
+With a description of our texture, we can now ask the RDG to allocate some memory for it and give us a reference:
 
 ```
 FRDGTextureRef OutTextureRef = GraphBuilder.CreateTexture(OutTextureDesc, TEXT(“Compute_Out”);
@@ -188,7 +188,7 @@ Now we can declare a `RWTexture2D<float4>`named `OutputTexture` in our shader co
 
 Ok, so we have a UAV on the GPU and we can write to it with our compute-shader, now we need to get that result back somehow. One way of doing this is to somehow copy that buffer back from the GPU to the CPU and we can wrangle with our data from there. For the purposes of getting some colours on screen however, this is pretty sub-optimal: copying from GPU to CPU can be really slow! Luckily, Unreal has these lovely things called render-targets.
 
-> My understanding of render-targets and the process of texture extraction is still a little murky. The method I used to copy a UAV into a render-target involves first ‘extracting’ the UAV contents to a pooled render-target, and then copying that into my render-target of choice. Not entirely sure what the render-target pool is for. Why not just write directly to our render-target of choice?
+> My understanding of render-targets and the process of texture extraction is still a little murky. The method I used to copy a UAV into a render-target involves first ‘extracting’ the UAV contents to a pooled render-target, and then copying that into my render-target of choice.
 
 We can copy the result of our compute-shader to one of these render-targets and use it however we please. We can even plug it in as a node in the material editor and avoid having to write our own pixel shader for it in HLSL!
 
@@ -196,14 +196,13 @@ The first order of business is to queue our UAV result for extraction to a poole
 
 ```
 TRefCountPtr<IPooledRenderTarget> PooledComputeTarget;
+
 GraphBuilder.QueueTextureExtraction(OutTextureRef, &PooledComputeTarget);
 ```
 
 [`QueueTextureExtraction()`](https://github.com/EpicGames/UnrealEngine/blob/99b6e203a15d04fc7bbbf554c421a985c1ccb8f1/Engine/Source/Runtime/RenderCore/Public/RenderGraphBuilder.inl#L267-L282) takes the `FRDGTextureRef` we created earlier, and a reference to a `TRefCountPtr<IPooledRenderTarget>`.
 
-Now the RDG knows we want to pull this texture resource out of the graph after it’s done executing.
-
-> I believe this actually copies the result to the pooled render target
+If my understanding is correct, this function queues the UAV result to be copied to the pooled render-target after the graph is executed.
 
 At this point, as long as we have out passes setup to execute our compute-shader, we can call `GraphBuilder.Execute()` and just after that we can extract our result:
 
@@ -251,5 +250,10 @@ Examples:
 - [UE4-OceanProject ComputeShaderDev](https://github.com/UE4-OceanProject/ComputeShaderDev)
 - [Temarans UE4ShaderPluginDemo](https://github.com/Temaran/UE4ShaderPluginDemo)
 - [Unreal RDG crash course slides](https://epicgames.ent.box.com/s/ul1h44ozs0t2850ug0hrohlzm53kxwrz)
+
+Info:
+
+- [UE4 Shaders Intro by Rico Loggini](https://logins.github.io/graphics/2021/03/31/UE4ShadersIntroduction.html#shader-objects)
 - [Loading data to/from structured buffer](https://answers.unrealengine.com/questions/978809/loading-data-tofrom-structured-buffer-compute-shad.html)
 - [UE4 Rendering by Matt Hoffman](https://medium.com/@lordned/unreal-engine-4-rendering-overview-part-1-c47f2da65346)
+- [In-Depth Rendering Course from Unreal](https://www.unrealengine.com/en-US/onlinelearning-courses/an-in-depth-look-at-real-time-rendering)
